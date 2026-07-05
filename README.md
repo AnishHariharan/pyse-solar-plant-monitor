@@ -106,13 +106,13 @@ Ingestion API + WS: http://localhost:8080
 Copy generator/.env.example to generator/.env and set these vars,
 then restart the generator:
 
-| Scenario | Env var(s) | Default |
-|---|---|---|
-| Inverter communication dropout | DROPOUT_INVERTER, DROPOUT_START_S, DROPOUT_DURATION_S | INV-04, 120s, 180s |
-| Genuine inverter fault (decaying output) | FAULT_INVERTER, FAULT_START_S, FAULT_DECAY_RATE | INV-07, 60s, 0.08/min |
-| Stuck irradiance sensor | STUCK_SENSOR_AT_S | 200s after start |
-| Duplicate messages | DUPLICATE_RATE | 0.03 (3% chance per send) |
-| Out-of-order messages | OUT_OF_ORDER | false |
+| Scenario                                 | Env var(s)                                            | Default                   |
+| ---------------------------------------- | ----------------------------------------------------- | ------------------------- |
+| Inverter communication dropout           | DROPOUT_INVERTER, DROPOUT_START_S, DROPOUT_DURATION_S | INV-04, 120s, 180s        |
+| Genuine inverter fault (decaying output) | FAULT_INVERTER, FAULT_START_S, FAULT_DECAY_RATE       | INV-07, 60s, 0.08/min     |
+| Stuck irradiance sensor                  | STUCK_SENSOR_AT_S                                     | 200s after start          |
+| Duplicate messages                       | DUPLICATE_RATE                                        | 0.03 (3% chance per send) |
+| Out-of-order messages                    | OUT_OF_ORDER                                          | false                     |
 
 ## Architecture
 
@@ -126,6 +126,7 @@ message shape over WebSocket.
 ```
 
 SQLite (better-sqlite3) stores two tables per concern:
+
 - Raw history (append-only, deduplicated) — used for charts
 - Latest state (one row per device) — used for overview and health checks
 
@@ -137,27 +138,31 @@ Evaluated in this order for each inverter:
 2. status_code === 2 → FAULT_LIKE (device-reported fault)
 3. status_code === 3 → OFFLINE_STALE (comms-only mode)
 4. irradiance < 20 W/m² OR status_code === 1 → STANDBY_NIGHT
+   (irradiance is simulated against the plant's fixed local timezone —
+   Asia/Kolkata, UTC+5.5 — with sunrise at 06:00 and sunset at 19:00,
+   independent of the host/container clock's timezone)
 5. Stuck sensor detected → compare against median of peer inverters
 6. Compute performance_ratio = ac_power_kw / expected_kw
-   >= 0.85 → HEALTHY
-   >= 0.50 → UNDERPERFORMING
-   <  0.50 → FAULT_LIKE
+   > = 0.85 → HEALTHY
+   > = 0.50 → UNDERPERFORMING
+   > < 0.50 → FAULT_LIKE
 
 Expected power formula:
+
 ```
 expected_kw = 500 x (poa_irradiance / 1000) x (1 - 0.004 x (module_temp - 25))
 ```
 
 ## Messy Data Handling
 
-| Scenario | How it is handled |
-|---|---|
-| Duplicate messages | UNIQUE(inverter_id, ts) + INSERT OR IGNORE — second copy is a silent no-op |
-| Out-of-order messages | Conditional upsert WHERE excluded.ts > current ts — late arrivals still go into history but never regress the current-state snapshot |
-| Communication dropout | sweepStaleInverters() runs every 10s and broadcasts OFFLINE_STALE for any device whose received_at is too old |
-| Stuck irradiance sensor | Rolling 6-value buffer — if all identical, sets stuck_since and switches classification to peer-median comparison |
-| Malformed messages | Caught at WS handler, nack sent with reason, connection stays alive |
-| Store briefly unavailable | Caught at handler level, nack sent, process does not crash |
+| Scenario                  | How it is handled                                                                                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Duplicate messages        | UNIQUE(inverter_id, ts) + INSERT OR IGNORE — second copy is a silent no-op                                                           |
+| Out-of-order messages     | Conditional upsert WHERE excluded.ts > current ts — late arrivals still go into history but never regress the current-state snapshot |
+| Communication dropout     | sweepStaleInverters() runs every 10s and broadcasts OFFLINE_STALE for any device whose received_at is too old                        |
+| Stuck irradiance sensor   | Rolling 6-value buffer — if all identical, sets stuck_since and switches classification to peer-median comparison                    |
+| Malformed messages        | Caught at WS handler, nack sent with reason, connection stays alive                                                                  |
+| Store briefly unavailable | Caught at handler level, nack sent, process does not crash                                                                           |
 
 ## Trade-offs and Known Limitations
 
