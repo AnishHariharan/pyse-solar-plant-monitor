@@ -1,0 +1,59 @@
+services:
+  ingestion:
+    build:
+      context: ./ingestion
+    container_name: pyse-ingestion
+    ports:
+      - "8080:8080"
+    volumes:
+      - ingestion_data:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - pyse-net
+
+  generator:
+    build:
+      context: ./generator
+    container_name: pyse-generator
+    # Optional: simulated fault-injection scenario config (see generator/.env.example).
+    # Remove this line if generator/.env does not exist on your machine.
+    env_file:
+      - ./generator/.env
+    environment:
+      INGEST_URL: ws://ingestion:8080/ingest
+    depends_on:
+      ingestion:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - pyse-net
+
+  dashboard:
+    build:
+      context: ./dashboard
+      args:
+        # Resolved from the browser, so these point at the host-published
+        # ingestion port rather than the internal service name.
+        VITE_REST_BASE_URL: http://localhost:8080
+        VITE_WS_URL: ws://localhost:8080/live
+    container_name: pyse-dashboard
+    ports:
+      - "8081:80"
+    depends_on:
+      ingestion:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - pyse-net
+
+volumes:
+  ingestion_data:
+
+networks:
+  pyse-net:
